@@ -1,0 +1,66 @@
+import json
+
+import numpy as np
+import pytest
+
+from axial_sim import PRIORS, augment, generate, populations
+from axial_sim.cli import main
+
+
+def test_populations():
+    p = populations()
+    assert p.index[0] == "US" and len(p) == 53
+    assert (p > 0).all() and p.index.is_unique
+
+
+@pytest.mark.parametrize("name", sorted(PRIORS))
+def test_shapes_and_determinism(name):
+    a, b = generate(6, 8, 3, name), generate(6, 8, 3, name)
+    assert a.admissions.shape == (52, 6, 8) and a.populations.shape == (6, 8)
+    assert (a.admissions >= 0).all()
+    np.testing.assert_array_equal(a.admissions, b.admissions)
+    assert (a.ed is None) == (not PRIORS[name].ed)
+    if a.ed is not None:
+        assert a.ed.shape == (52, 6, 8) and (a.ed > 0).all()
+    assert not np.array_equal(a.admissions, generate(6, 8, 4, name).admissions)
+
+
+def test_to_frame():
+    s = generate(3, 4, 0, "v5")
+    df = s.to_frame()
+    assert len(df) == 52 * 3 * 5
+    nat = df[df.location == "NAT"].set_index(["nation", "week"])["admissions"]
+    locs = df[df.location != "NAT"].groupby(["nation", "week"])["admissions"].sum()
+    assert nat.sort_index().equals(locs.sort_index())
+    first = df[(df.nation == 1) & (df.location == 2)]["admissions"].to_numpy()
+    np.testing.assert_array_equal(first, s.admissions[:, 1, 2])
+
+
+def test_cut():
+    s = generate(5, 6, 1, "v5")
+    rng = np.random.default_rng(0)
+    b = augment.cut(s.admissions, s.populations, 20, rng, s.ed, np.random.default_rng(1))
+    assert b["inputs"].shape == (5, 21, 7) and b["targets"].shape == (5, 4, 7)
+    np.testing.assert_array_equal(b["targets"][:, :, 1:], s.admissions[21:25].transpose(1, 0, 2))
+    np.testing.assert_array_equal(b["targets"][:, :, 0], s.admissions[21:25].sum(2).T)
+    assert b["ed_inputs"].shape == (5, 21, 7)
+
+
+def test_cli(tmp_path, capsys):
+    args = ["generate", "--out", str(tmp_path), "--nations", "25", "--chunk", "10", "--locations", "5",
+            "--seed-start", "40", "--workers", "2"]
+    main(args)
+    files = sorted(tmp_path.glob("chunk_*.npz"))
+    assert [f.name for f in files] == [f"chunk_{s:09d}.npz" for s in (40, 41, 42)]
+    m = json.loads((tmp_path / "manifest.json").read_text())
+    assert m["seeds"] == [40, 42] and m["nations"] == 30
+    with np.load(files[1]) as z:
+        s = generate(10, 5, 41, "v5")
+        np.testing.assert_array_equal(z["admissions"], s.admissions)
+        np.testing.assert_allclose(z["ed"], s.ed, rtol=1e-6)
+        np.testing.assert_array_equal(z["params/reff"], s.params["reff"])
+    mtime = files[0].stat().st_mtime_ns
+    main(args)                                                      # resume: nothing redone
+    assert files[0].stat().st_mtime_ns == mtime
+    with pytest.raises(SystemExit):
+        main([*args[:-2], "--workers", "1", "--prior", "v3a"])      # same folder, different run
