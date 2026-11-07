@@ -92,7 +92,7 @@ The full list, with comments, is `Prior` in `src/axial_sim/seir.py`.
 | `v2` | transmission drift, school winter break, holiday care-seeking |
 | `v3a` | strain A already circulating on Aug 1 in half of the nations, wider drift |
 | `v3b` | v2 with half of the nations from a renewal-equation model (`pip install axial-sim[renewal]`) |
-| `v5` | v3a plus the ED% stream: **what axial's final models were trained on** (default) |
+| `v5` | v3a plus the ED% stream: what axial's NSSP members were trained on (default). axial's base members were pretrained on v3a; admissions are identical in v3a and v5 |
 | `v5c` | v5 with ED partly on its own timing |
 
 The prior ranges were matched to season-shape summaries (peak size, timing, growth, width) from
