@@ -1,5 +1,5 @@
 """axial-sim: the flu-season simulator from axial, as a standalone package."""
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from axial_sim.api import Seasons, generate, populations  # noqa: E402
 from axial_sim.priors import PRIORS  # noqa: E402

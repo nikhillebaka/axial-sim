@@ -20,10 +20,9 @@ Targets are the simulated values without reporting noise. Each nation gets its s
 population-weighted mean (ED%) as an extra first location, as the US comes first in real data.
 """
 import numpy as np
-import pandas as pd
 
 from axial_sim import priors
-from axial_sim.api import populations as us_populations
+from axial_sim.api import _pool
 from axial_sim.seir import SimConfig, simulate
 
 NATION_SIZES = (10, 20, 35, 52)
@@ -115,20 +114,20 @@ def cut(admissions: np.ndarray, pops: np.ndarray, t0: int, rng: np.random.Genera
     return out
 
 
-def training_batches(seed: int, n_nations: int = 128, batch_size: int = 32, prior="v5", gaps: bool = False,
-                     pops: pd.Series | None = None):
+def training_batches(seed: int, n_nations: int = 128, batch_size: int = 32, prior="v3a", gaps: bool = False,
+                     pops=None):
     """axial's recipe: one chunk of n_nations from `seed`, a random nation size from NATION_SIZES,
-    cut into batches of batch_size, each with its own t0. Yields cut() dicts plus "t0".
+    cut into batches of batch_size, each with its own t0. Yields cut() dicts plus "t0". pops as in
+    generate(); ED inputs and targets come only with an ED prior (v5, v5c, v5d).
 
     The examples are exactly axial's for the same seed, prior and gaps setting. axial trains on
     seeds from 1,000,000 up and validates on seeds 1-16. Its current model (r2) used gaps=True
     with prior v3a (members without ED) and v5 (members with ED); earlier models used gaps=False.
     """
     p = priors.get(prior)
-    pops = us_populations() if pops is None else pops
     rng = np.random.default_rng([seed, 1])  # streams separate from the simulator's own
     L = int(rng.choice(NATION_SIZES))
-    obs, pop, ed, _, _ = simulate(pops, SimConfig(n_nations=n_nations, n_locations=L, seed=seed, prior=p))
+    obs, pop, ed, _, _ = simulate(_pool(pops), SimConfig(n_nations=n_nations, n_locations=L, seed=seed, prior=p))
     rng_ed = np.random.default_rng([seed, 5])
     rng_gaps = np.random.default_rng([seed, 9]) if gaps else None
     for i in range(0, n_nations, batch_size):

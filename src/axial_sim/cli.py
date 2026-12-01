@@ -46,7 +46,8 @@ def main(argv=None):
     g.add_argument("--out", required=True, help="output directory")
     g.add_argument("--nations", type=int, required=True, help="total seasons (rounded up to whole chunks)")
     g.add_argument("--locations", type=int, default=52, help="locations per nation (default 52)")
-    g.add_argument("--prior", default="v5", choices=list(priors.PRIORS))
+    g.add_argument("--prior", default="v3a", choices=list(priors.PRIORS),
+                   help="default v3a (admissions only); v5, v5c or v5d add ED%%")
     g.add_argument("--chunk", type=int, default=1000, help="nations per file (default 1000)")
     g.add_argument("--seed-start", type=int, default=0, help="chunk i uses seed seed_start + i")
     g.add_argument("--workers", type=int, default=os.cpu_count())

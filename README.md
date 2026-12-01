@@ -3,27 +3,54 @@
 The simulator behind axial's flu forecasting models, as a standalone package. It generates
 synthetic US flu seasons: weekly hospital admissions, and optionally the percent of emergency
 department (ED) visits that are for flu, for "nations" made of several locations. The only real
-data it uses is census population. It depends only on numpy and pandas.
+data it uses is census population. It needs only numpy.
 
 Use it for anything that needs many plausible seasons: pretraining a model, testing an inference
 method against known parameters, or checking how a model behaves on seasons bigger or stranger
 than history.
 
+## Install
+
 ```bash
-pip install git+https://github.com/nikhillebaka/axial-sim.git    # or: pip install /path/to/axial-sim
+uv add git+https://github.com/nikhillebaka/axial-sim.git            # in a uv project
+pip install git+https://github.com/nikhillebaka/axial-sim.git       # anywhere else
 ```
+
+That installs numpy and nothing else. For `to_frame()` and `populations()`, add the `pandas` extra:
+
+```bash
+uv add "axial-sim[pandas] @ git+https://github.com/nikhillebaka/axial-sim.git"
+pip install "axial-sim[pandas] @ git+https://github.com/nikhillebaka/axial-sim.git"
+```
+
+## What's optional
+
+The default is the smallest useful thing: weekly admissions from the v3a prior. Everything else
+is opt-in and costs nothing unless you use it.
+
+| you want | use |
+|---|---|
+| ED% alongside admissions | an ED prior: `prior="v5"` (or `v5c`, `v5d`) |
+| the hidden epidemic (infections, S, I, location-level parameters) | `generate(..., latent=True)` |
+| a long-format table | `Seasons.to_frame()`, with pandas installed |
+| locations drawn from other populations | `generate(..., pops=[...])` |
+| millions of seasons on disk | the `axial-sim` command |
+| training examples cut the way axial cuts them | the `axial_sim.augment` module |
 
 ## Quick start
 
 ```python
 from axial_sim import generate
 
-s = generate(n_nations=1000, n_locations=52, seed=0, prior="v5")
+s = generate(n_nations=1000, n_locations=52, seed=0)
 s.admissions        # (52, 1000, 52) weekly admissions; week 0 is the first week of August
 s.populations       # (1000, 52) population of each simulated location
-s.ed                # (52, 1000, 52) ED% (None for priors without ED)
 s.params["reff"]    # (1000,) the draws behind each season (list below)
-df = s.to_frame()   # long format, with each nation's total as location "NAT"
+s.ed                # None: the default prior, v3a, has no ED stream
+
+s = generate(1000, 52, seed=0, prior="v5")
+s.ed                # (52, 1000, 52) percent of ED visits for flu; admissions are as above
+df = s.to_frame()   # long format, with each nation's total as location "NAT" (needs pandas)
 ```
 
 The same seed and prior always give the same seasons (on the same numpy version; see
@@ -32,7 +59,8 @@ use more seeds rather than one very large call: memory grows with `n_nations × 
 and 1,000 nations of 52 locations peak at about 1 GB.
 
 A nation's locations are drawn, with replacement, from the populations of the 50 states, DC and
-Puerto Rico (`axial_sim.populations()`). Pass `pops=` to draw from other populations.
+Puerto Rico (`axial_sim.populations()`). Pass `pops=` (a list or array of numbers, or a pandas
+Series) to draw from other populations.
 
 ### What each season was drawn from
 
@@ -81,17 +109,17 @@ All the randomness comes from the *prior*: the ranges each season's parameters a
 | `base` | the core two-strain SEIR |
 | `v1` | off-season background admissions; less overdispersed counts |
 | `v2` | transmission drift, school winter break, holiday care-seeking |
-| `v3a` | strain A already circulating on Aug 1 in half the nations; wider drift |
+| `v3a` | strain A already circulating on Aug 1 in half the nations; wider drift (default) |
 | `v3b` | v2 with half the nations from a renewal-equation model |
 | `v3c` | v3a with the forcing peak spread wider and summer circulation in 80% of nations |
 | `v3s` | v3a with more location-to-location variation in R0 |
 | `v3d` | v3a with 20% of nations from a renewal model with slower declines |
-| `v5` | v3a plus the ED% stream (default). Its admissions are identical to v3a's |
+| `v5` | v3a plus the ED% stream. Its admissions are identical to v3a's |
 | `v5c` | v5 with part of ED activity on its own timing |
 | `v5d` | v5 with ED fully decouplable, plus step changes and drift in the ED-to-admissions ratio |
 
 **Which to use.** v3a (admissions only) and v5 (with ED%) are what axial's current models were
-pretrained on, and the safe default. v3c, v3s and v3d each match one summary of real seasons more
+pretrained on, and the safe choices. v3c, v3s and v3d each match one summary of real seasons more
 closely than v3a: early takeoff, synchrony across locations, and the decline after the peak. v5d
 makes ED a less reliable guide to admissions. axial pretrained on each of these four, and none
 changed its forecast accuracy measurably, so it kept v3a and v5. They are here in case your model
@@ -119,7 +147,8 @@ axial-sim generate --out runs/v5 --nations 1000000 --prior v5 --workers 8
 ```
 
 This writes one `.npz` file per chunk of 1,000 nations (`--chunk`) and a `manifest.json` with the
-package and numpy versions, every prior setting and the seed range.
+package and numpy versions, every prior setting and the seed range. Without `--prior` it uses v3a
+(admissions only). `axial-sim generate --help` lists every option.
 
 - **Seeds.** Chunk *i* uses seed `--seed-start` + *i*, so `generate(1000, 52, seed, prior)`
   regenerates any chunk. For independent datasets, use non-overlapping seed ranges.
@@ -182,7 +211,7 @@ for batch in augment.training_batches(seed=1_000_000, prior="v3a", gaps=True):
 
 - Each batch is cut at a random week t0 in 6–44, and the next 4 weeks are the targets.
 - The newest two weeks get reporting noise, and 1% of values are missing.
-- With ED priors, `ed_inputs` and `ed_targets` come with realistic gaps in ED availability.
+- With an ED prior, `ed_inputs` and `ed_targets` come with realistic gaps in ED availability.
 - `gaps=True` adds missing recent weeks, late releases and partial reports.
 
 `training_batches(seed, ...)` yields exactly the examples axial trained on for that seed. axial's
@@ -235,9 +264,14 @@ axial at commit 1135ec1 (2026-11-29). Differences from axial:
 state and the training examples are identical to axial's; it runs only where axial is importable
 and is skipped otherwise.
 
+The package is built with uv. `uv.lock` pins the development environment (numpy 2.5 on Python
+3.11 and later); it doesn't constrain anyone who installs the package.
+
 ```bash
-pip install -e ".[test]" && pytest
-PYTHONPATH=~/Github/axial/src pytest        # also check against axial, in an env with axial's requirements
+uv sync && uv run pytest        # dev environment with pytest and pandas, then the tests
+
+# also check against axial (a checkout at ~/Github/axial):
+PYTHONPATH=~/Github/axial/src uv run --with-requirements ~/Github/axial/src/axial/requirements.lock pytest
 ```
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed between versions.

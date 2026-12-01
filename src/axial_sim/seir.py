@@ -42,7 +42,6 @@ seed and prior the output is identical to axial's (tests/test_matches_axial.py).
 from dataclasses import dataclass, field
 
 import numpy as np
-import pandas as pd
 
 LATENT_DAYS, INFECTIOUS_DAYS = 2.0, 3.0
 DAYS = 364
@@ -319,8 +318,9 @@ class SimConfig:
     prior: Prior = field(default_factory=Prior)
 
 
-def simulate(populations: pd.Series, cfg: SimConfig, latent: bool = False):
-    """Simulate cfg.n_nations independent seasons. Returns (admissions, populations, ed, params, latent):
+def simulate(populations: np.ndarray, cfg: SimConfig, latent: bool = False):
+    """Simulate cfg.n_nations independent seasons, drawing each location's population from the 1-d
+    integer array populations. Returns (admissions, populations, ed, params, latent):
 
     admissions  (52, n, L) weekly admissions, week 0 the first week of August
     populations (n, L)
@@ -331,8 +331,7 @@ def simulate(populations: pd.Series, cfg: SimConfig, latent: bool = False):
     """
     p, rng = cfg.prior, np.random.default_rng(cfg.seed)
     n, L = cfg.n_nations, cfg.n_locations
-    real_pops = populations.drop("US", errors="ignore").to_numpy()
-    pop = rng.choice(real_pops, size=(n, L)).astype(np.int64)
+    pop = rng.choice(populations, size=(n, L)).astype(np.int64)
     par = {}
 
     def nation(draw):  # one value per nation, broadcast over locations

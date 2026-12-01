@@ -1,13 +1,15 @@
 import json
+import sys
 
 import numpy as np
 import pytest
 
-from axial_sim import PRIORS, augment, generate, populations
+from axial_sim import PRIORS, api, augment, generate, populations
 from axial_sim.cli import main
 
 
 def test_populations():
+    pytest.importorskip("pandas")
     p = populations()
     assert p.index[0] == "US" and len(p) == 53
     assert (p > 0).all() and p.index.is_unique
@@ -26,6 +28,7 @@ def test_shapes_and_determinism(name):
 
 
 def test_to_frame():
+    pytest.importorskip("pandas")
     s = generate(3, 4, 0, "v5")
     df = s.to_frame()
     assert len(df) == 52 * 3 * 5
@@ -70,7 +73,7 @@ def test_gaps():
 
 def test_cli(tmp_path, capsys):
     args = ["generate", "--out", str(tmp_path), "--nations", "25", "--chunk", "10", "--locations", "5",
-            "--seed-start", "40", "--workers", "2"]
+            "--seed-start", "40", "--prior", "v5", "--workers", "2"]
     main(args)
     files = sorted(tmp_path.glob("chunk_*.npz"))
     assert [f.name for f in files] == [f"chunk_{s:09d}.npz" for s in (40, 41, 42)]
@@ -85,4 +88,33 @@ def test_cli(tmp_path, capsys):
     main(args)                                                      # resume: nothing redone
     assert files[0].stat().st_mtime_ns == mtime
     with pytest.raises(SystemExit):
-        main([*args[:-2], "--workers", "1", "--prior", "v3a"])      # same folder, different run
+        main([*args[:-4], "--prior", "v3b", "--workers", "1"])      # same folder, different run
+
+
+def test_defaults_are_admissions_only():
+    s = generate(3, 4, 0)
+    assert s.ed is None and s.prior == PRIORS["v3a"]
+    np.testing.assert_array_equal(s.admissions, generate(3, 4, 0, "v5").admissions)   # v5 only adds ED
+    assert all("ed_inputs" not in b for b in augment.training_batches(2, 8, 4))
+
+
+def test_population_pools():
+    us = generate(4, 6, 1)
+    pool = [p for code, p in api._us_table() if code != "US"]
+    np.testing.assert_array_equal(generate(4, 6, 1, pops=pool).admissions, us.admissions)
+    assert set(generate(5, 3, 2, pops=[1000, 2000]).populations.ravel()) <= {1000, 2000}
+    with pytest.raises(ValueError):
+        generate(2, 2, 0, pops=[0, 10])
+    pd = pytest.importorskip("pandas")
+    np.testing.assert_array_equal(generate(4, 6, 1, pops=populations()).admissions, us.admissions)   # "US" dropped
+    np.testing.assert_array_equal(generate(4, 6, 1, pops=pd.Series(pool)).admissions, us.admissions)
+
+
+def test_without_pandas(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pandas", None)       # import pandas now fails
+    s = generate(3, 4, 0, "v5")
+    assert s.ed is not None and next(augment.training_batches(3, 8, 4, "v5"))["ed_inputs"].shape[0] == 4
+    with pytest.raises(ImportError, match="axial-sim\\[pandas\\]"):
+        s.to_frame()
+    with pytest.raises(ImportError):
+        populations()

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 (2026-11-30)
+
+Every season and training example is unchanged for the same seed, prior and numpy version.
+
+- **Packaged with uv.** Built with `uv_build`; `uv.lock` pins the dev environment; pytest moved to
+  a `dev` dependency group, so the `test` extra is gone. pip installs work as before.
+- **pandas is optional.** The package needs only numpy. `to_frame()` and `populations()` need
+  the `pandas` extra and say so if it's missing.
+- **Default prior is now v3a** (admissions only) in `generate()`, `augment.training_batches()` and
+  the CLI, instead of v5. Admissions are identical; pass `prior="v5"` to get ED% as before.
+- **`pops=` takes any list or array** of populations, not only a pandas Series.
+
 ## 0.2.0 (2026-11-30)
 
 Brought up to date with axial at commit 1135ec1. Every season and training example from 0.1.0

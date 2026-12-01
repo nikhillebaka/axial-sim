@@ -1,20 +1,50 @@
 """generate(n_nations, n_locations, seed, prior) -> Seasons."""
+import csv
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib.resources import files
 
 import numpy as np
-import pandas as pd
 
 from axial_sim import priors
 from axial_sim.seir import Prior, SimConfig, simulate
 
 
-def populations() -> pd.Series:
-    """Populations of the 50 states, DC, Puerto Rico and the US (FluSight's locations.csv), indexed
-    by FIPS code, US first. A simulated nation's locations are drawn from these, without the US,
-    with replacement."""
-    df = pd.read_csv(files("axial_sim").joinpath("data/populations.csv"), dtype={"location": str})
-    return df.set_index("location")["population"]
+def _pandas():
+    try:
+        import pandas
+    except ImportError:
+        raise ImportError("this needs pandas: pip install 'axial-sim[pandas]' (or pip install pandas)") from None
+    return pandas
+
+
+@lru_cache(maxsize=1)
+def _us_table() -> tuple[tuple[str, int], ...]:
+    """(FIPS code, population) rows of data/populations.csv, US first."""
+    with files("axial_sim").joinpath("data/populations.csv").open() as f:
+        return tuple((r["location"], int(r["population"])) for r in csv.DictReader(f))
+
+
+def populations():
+    """Populations of the 50 states, DC, Puerto Rico and the US (FluSight's locations.csv), as a
+    pandas Series indexed by FIPS code, US first. Needs pandas. A simulated nation's locations are
+    drawn from these, without the US, with replacement."""
+    pd = _pandas()
+    codes, pops = zip(*_us_table())
+    return pd.Series(pops, index=pd.Index(codes, name="location"), name="population", dtype="int64")
+
+
+def _pool(pops) -> np.ndarray:
+    """The populations to draw locations from, as a 1-d int64 array: the US jurisdictions by default,
+    any sequence of numbers, or a pandas Series (a "US" entry is dropped, as in populations())."""
+    if pops is None:
+        return np.array([p for code, p in _us_table() if code != "US"], dtype=np.int64)
+    if hasattr(pops, "drop") and hasattr(pops, "index"):
+        pops = pops.drop("US", errors="ignore")
+    pool = np.asarray(pops, dtype=np.int64).ravel()
+    if pool.size == 0 or (pool <= 0).any():
+        raise ValueError("pops must be a non-empty set of positive populations")
+    return pool
 
 
 @dataclass
@@ -44,10 +74,11 @@ class Seasons:
     prior: Prior
     latent: dict | None = None
 
-    def to_frame(self) -> pd.DataFrame:
-        """Long format: nation, location (0..L-1, or "NAT" for the nation's sum), week (0..51),
-        admissions, population, rate per 100k, and ed when present (the nation's ED% is the
-        population-weighted mean)."""
+    def to_frame(self):
+        """A pandas DataFrame in long format: nation, location (0..L-1, or "NAT" for the nation's sum),
+        week (0..51), admissions, population, rate per 100k, and ed when present (the nation's ED% is
+        the population-weighted mean). Needs pandas."""
+        pd = _pandas()
         _, n, L = self.admissions.shape
         pop = np.concatenate([self.populations, self.populations.sum(1, keepdims=True)], 1)
         adm = np.concatenate([self.admissions, self.admissions.sum(2, keepdims=True)], 2)
@@ -62,22 +93,24 @@ class Seasons:
         return df.reset_index().sort_values(["nation", "location", "week"], key=_loc_key).reset_index(drop=True)
 
 
-def _loc_key(s: pd.Series) -> pd.Series:
+def _loc_key(s):
     return s.map(lambda v: 10 ** 6 if v == "NAT" else v) if s.name == "location" else s
 
 
-def generate(n_nations: int = 100, n_locations: int = 52, seed: int = 0, prior: str | Prior = "v5",
-             pops: pd.Series | None = None, latent: bool = False) -> Seasons:
+def generate(n_nations: int = 100, n_locations: int = 52, seed: int = 0, prior: str | Prior = "v3a",
+             pops=None, latent: bool = False) -> Seasons:
     """Simulate n_nations independent flu seasons of n_locations locations each.
 
     seed     any non-negative integer. To simulate more, use more seeds rather than one huge
              call (the CLI does exactly that); memory grows with n_nations * n_locations.
-    prior    a name from PRIORS or a seir.Prior
-    pops     populations to draw locations from, a Series like populations() (default: the US)
+    prior    a name from PRIORS or a seir.Prior. The default, v3a, simulates admissions only;
+             use v5 (or v5c, v5d) to also get ED%
+    pops     populations to draw locations from: a sequence of numbers or a pandas Series
+             (default: the US states, DC and Puerto Rico)
     latent   also return the hidden state (Seasons.latent). Same counts either way; its arrays
              take about 20 KB per location.
     """
     p = priors.get(prior)
     cfg = SimConfig(n_nations=n_nations, n_locations=n_locations, seed=seed, prior=p)
-    obs, pop, ed, par, lat = simulate(populations() if pops is None else pops, cfg, latent)
+    obs, pop, ed, par, lat = simulate(_pool(pops), cfg, latent)
     return Seasons(obs, pop, ed, par, seed, p, lat)
