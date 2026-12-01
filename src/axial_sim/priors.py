@@ -46,6 +46,32 @@ PRIORS = {"base": BASE, "v1": V1, "v2": V2, "v3a": V3A, "v3b": V3B, "v3c": V3C, 
           "v5": V5, "v5c": V5C, "v5d": V5D}
 
 
+# Each switch is a set of Prior fields that turns one component of the simulator off.
+COMPONENTS = {
+    "strain_b": dict(p_strain_b=0.0),                                   # no second (B) wave
+    "seasonality": dict(forcing_amp=(0.0, 0.0), rn_amp=(0.0, 0.0)),     # no seasonal forcing: timing from seeding alone
+    "drift": dict(drift_sd_max=0.0, rn_drift_sd=(0.0, 0.0)),            # no random drift in transmission
+    "holidays": dict(holiday_beta=(1.0, 1.0), holiday_care=(1.0, 1.0)),  # no winter-break dip or holiday care-seeking
+    "summer": dict(summer_frac=0.0),                                    # no circulation on Aug 1
+    "renewal": dict(renewal_frac=0.0),                                  # no renewal-family nations
+    "background": dict(background_per_100k=(0.0, 0.0)),                 # no off-season background admissions
+    "ed_decoupling": dict(ed_decouple=(0.0, 0.0)),                      # ED follows admissions' timing
+    "ed_ratio_changes": dict(ed_step_p=0.0, ed_wander_sd=(0.0, 0.0)),   # stable ED/admissions ratio
+}
+
+
+def without(prior: str | Prior, *components: str) -> Prior:
+    """prior with the named components (COMPONENTS) turned off. Turning off one that is already off
+    does nothing. The rest keep their distributions, but the seasons are re-drawn from the point the
+    change takes effect: see the README, "Switching components off"."""
+    p = get(prior)
+    for c in components:
+        if c not in COMPONENTS:
+            raise ValueError(f"unknown component {c!r}; choose from {list(COMPONENTS)}")
+        p = replace(p, **COMPONENTS[c])
+    return p
+
+
 def get(prior: str | Prior) -> Prior:
     """A Prior by name, or the Prior itself."""
     if isinstance(prior, Prior):

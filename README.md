@@ -25,17 +25,18 @@ pip install "axial-sim[pandas] @ git+https://github.com/nikhillebaka/axial-sim.g
 
 ## What's optional
 
-The default is the smallest useful thing: weekly admissions from the v3a prior. Everything else
-is opt-in and costs nothing unless you use it.
+The default is the smallest useful thing: weekly admissions from the v3a prior, and, when you
+make forecasting examples, inputs with no reporting artifacts. Everything else is a switch.
 
 | you want | use |
 |---|---|
+| a simpler epidemic (no strain B, no holidays, no drift, ...) | `generate(..., without=["strain_b", "holidays"])` ([components](#switching-components-off)) |
 | ED% alongside admissions | an ED prior: `prior="v5"` (or `v5c`, `v5d`) |
+| forecasting examples with revisions, missing weeks, late releases, ... | `augment.Reporting`, one switch per artifact ([examples](#forecasting-examples-optional)) |
 | the hidden epidemic (infections, S, I, location-level parameters) | `generate(..., latent=True)` |
 | a long-format table | `Seasons.to_frame()`, with pandas installed |
 | locations drawn from other populations | `generate(..., pops=[...])` |
 | millions of seasons on disk | the `axial-sim` command |
-| training examples cut the way axial cuts them | the `axial_sim.augment` module |
 
 ## Quick start
 
@@ -126,19 +127,39 @@ changed its forecast accuracy measurably, so it kept v3a and v5. They are here i
 is more sensitive to those features.
 
 [`priors.py`](src/axial_sim/priors.py) lists exactly what each prior changes, with the calibration
-numbers. Every field is documented on `Prior` in [`seir.py`](src/axial_sim/seir.py). To make your
-own, change fields of an existing one:
+numbers. Every field is documented on `Prior` in [`seir.py`](src/axial_sim/seir.py). For anything
+the switches below don't cover, change fields of a prior with `dataclasses.replace`, e.g.
+`replace(PRIORS["v3a"], reff=(1.1, 1.3))`, and pass that as `prior`.
+
+### Switching components off
+
+Any prior's components can be switched off by name:
 
 ```python
-from dataclasses import replace
-from axial_sim import PRIORS, generate
-
-no_b = replace(PRIORS["v3a"], p_strain_b=0.0)        # never a strain B wave
-s = generate(100, 20, seed=0, prior=no_b)
+s = generate(1000, 52, seed=0, prior="v3a", without=["strain_b", "holidays"])
 ```
 
-Turning a component off this way leaves every other draw unchanged, so the same seed gives the
-same seasons apart from that component.
+| component | off means |
+|---|---|
+| `strain_b` | no second (B) wave |
+| `seasonality` | no seasonal forcing; timing comes from seeding alone |
+| `drift` | no random drift in transmission |
+| `holidays` | no winter-break dip in transmission or holiday care-seeking |
+| `summer` | nothing circulating on Aug 1 |
+| `renewal` | no renewal-family nations (v3b, v3d) |
+| `background` | no off-season background admissions |
+| `ed_decoupling` | ED follows admissions' timing (v5c, v5d) |
+| `ed_ratio_changes` | a stable ED-to-admissions ratio (v5d) |
+
+Switching off a component that's already off does nothing. The CLI takes the same names
+(`--without strain_b holidays`) and records them in the manifest.
+
+The other components keep their distributions, but the seasons themselves are re-drawn from the
+point where the change takes effect. With strain B off, for example, each season's Reff, s0 and
+forcing are the same as with it on, but its IHR and count noise are new draws. That's because the
+simulator draws everything from one random stream, and how much randomness an epidemic consumes
+depends on its course. So compare the two settings across many seasons, not season by season.
+axial's own seeds depend on this stream, so changing it would break the match with axial.
 
 ## Many seasons at once
 
@@ -195,28 +216,58 @@ Each season is one nation of *L* locations, run daily for 364 days from August 1
 The prior ranges were matched to season-shape summaries (peak size, timing, growth, width) from
 FluSurv-NET 2010/11–2022/23 and NHSN 2022/23–2023/24 only.
 
-## Training examples (optional)
+## Forecasting examples (optional)
 
-`axial_sim.augment` reproduces how axial turns seasons into training examples, without axial's
-network-specific encoding. Ignore it if your model needs a different setup.
+`axial_sim.augment` cuts seasons into forecasting examples: the inputs are the weeks up to a cut
+week t0 as a forecaster would have seen them, and the targets are the true values of the next 4
+weeks. It is how axial makes its training data, without axial's network-specific encoding. Ignore
+it if your model needs a different setup.
 
 ```python
 from axial_sim import augment
 
-for batch in augment.training_batches(seed=1_000_000, prior="v3a", gaps=True):
-    batch["inputs"]     # (32, t0 + 1, L + 1) noisy admissions through week t0, NaN = missing
+for batch in augment.training_batches(seed=1_000_000, prior="v3a"):
+    batch["inputs"]     # (32, t0 + 1, L + 1) admissions through week t0, NaN = missing
     batch["targets"]    # (32, 4, L + 1) true admissions for the next 4 weeks
     batch["pops"]       # (32, L + 1); location 0 is always the nation's total
 ```
 
-- Each batch is cut at a random week t0 in 6–44, and the next 4 weeks are the targets.
-- The newest two weeks get reporting noise, and 1% of values are missing.
-- With an ED prior, `ed_inputs` and `ed_targets` come with realistic gaps in ED availability.
-- `gaps=True` adds missing recent weeks, late releases and partial reports.
+Each batch is a chunk of seasons of one nation size (10, 20, 35 or 52 locations), cut at a random
+week t0 in 6–44. With an ED prior, `ed_inputs` and `ed_targets` come too.
 
-`training_batches(seed, ...)` yields exactly the examples axial trained on for that seed. axial's
-current model used `gaps=True` with v3a and v5; earlier models didn't use gaps. The module
-docstring gives every setting. `augment.cut()` applies the same steps to seasons you already have.
+By default the inputs are exactly the simulated values. `reporting=` adds artifacts of real
+reporting, each with its own switch (`augment.Reporting`; 0 is off):
+
+| field | what it does | `AXIAL` |
+|---|---|---|
+| `revision_bias`, `revision_sd` | the newest two weeks are first reports: off by a per-nation bias and per-location noise (log scale), the week before by half as much | 0.10, 0.10 |
+| `missing` | values missing at random (never the newest week) | 1% |
+| `dropout` | a location's newest week is a partial report, `dropout_range` (5–30%) of the true count | 2% |
+| `trailing_gap` | a location is missing its newest 1–`trailing_gap_max` (3) weeks | 15% |
+| `late_release` | a nation is missing its newest week everywhere | 5% |
+| `ed_unavailable` | a nation has no ED data | 15% |
+| `ed_lag` | a nation's newest ED week isn't public yet | 40% |
+| `ed_stale` | a nation's ED feed stopped 2–6 weeks ago | 5% |
+| `ed_location_missing` | a location has no ED data | 3% |
+| `ed_missing` | ED values missing at random | 1% |
+| `ed_first_reports_low` | the newest two available ED values run low | on |
+
+```python
+from dataclasses import replace
+
+revisions_only = augment.Reporting(revision_bias=0.1, revision_sd=0.1)
+axial_but_no_gaps = replace(augment.AXIAL, trailing_gap=0.0, late_release=0.0)
+for batch in augment.training_batches(seed=1_000_000, reporting=revisions_only): ...
+```
+
+Unlike the simulator components, these switches are fully independent: turning one on or off
+leaves the others' draws, the cut weeks and the targets unchanged, so the same seed gives the
+same examples apart from that artifact.
+
+Presets: `CLEAN` (the default), `AXIAL` (what axial's current model trains with, used with v3a
+and v5) and `AXIAL_NO_GAPS` (its earlier models: AXIAL without dropouts, trailing gaps and late
+releases). With either axial preset, `training_batches` gives exactly axial's examples for that
+seed and prior. `augment.cut()` applies a Reporting to seasons you already have.
 
 ## Read before using
 
@@ -238,6 +289,8 @@ docstring gives every setting. `augment.cut()` applies the same steps to seasons
   - vaccination
   - real geography (locations mix only through a national term)
   - testing or reporting practice beyond count noise
+- **Reporting artifacts are a priori.** The rates in `AXIAL` were set by judgment, not fitted to
+  real reporting data.
 - **Weeks are season weeks,** not calendar dates. `to_frame()` uses integer weeks.
 
 ## Reproducibility

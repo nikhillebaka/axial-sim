@@ -64,6 +64,16 @@ def test_latent(name):
             np.testing.assert_array_equal(lat[k], v, err_msg=k)
 
 
+@pytest.mark.parametrize("ko,off", [("ko_b", ["strain_b"]), ("ko_hol", ["holidays"]), ("ko_drift", ["drift"]),
+                                    ("ko_sum", ["summer"]), ("ko_all", ["strain_b", "holidays", "drift", "summer"])])
+def test_without_matches_knockouts(ko, off):
+    cfg = seir_ax.SimConfig(n_nations=8, n_locations=6, seed=5, prior=AXIAL_PRIORS[ko])
+    obs, pop = seir_ax.simulate_arrays(Vintages().population, cfg)
+    s = generate(8, 6, 5, "v3a", without=off)
+    np.testing.assert_array_equal(s.admissions, obs)
+    np.testing.assert_array_equal(s.populations, pop)
+
+
 def _stub_features(monkeypatch):
     def encode(inputs, pop, is_agg, ed_in=None, with_ed=False, *args):
         return {"inputs": inputs, "pops": pop, "ed_inputs": ed_in, "anchor": None, "ed_anchor": None, "ed_seen": None}
@@ -76,7 +86,8 @@ def _stub_features(monkeypatch):
 def test_training_batches(monkeypatch, name, gaps):
     _stub_features(monkeypatch)
     for seed in (1_000_000, 1_000_017):
-        ours = list(augment.training_batches(seed, 64, 32, name, gaps=gaps))
+        reporting = augment.AXIAL if gaps else augment.AXIAL_NO_GAPS
+        ours = list(augment.training_batches(seed, 64, 32, name, reporting=reporting))
         theirs = list(simdata.batches_from_seed(Vintages().population, seed, 64, 32, AXIAL_PRIORS[name], gaps=gaps))
         assert len(ours) == len(theirs) == 2
         for o, t in zip(ours, theirs):

@@ -55,7 +55,8 @@ class Seasons:
     populations  (n, L) int64
     ed           (52, n, L) float64 percent of ED visits that are for flu, or None if the prior has no ED
     params       dict of (n,) arrays, the nation-level draws (see the README for the list)
-    seed, prior  what produced them; the same seed and prior always give the same seasons
+    seed, prior  what produced them (prior with any switched-off components); the same seed and
+                 prior always give the same seasons
     latent       None unless generate(..., latent=True); then a dict of the hidden state:
                    infections, infections_b   (364, n, L) daily new infections, strains A and B
                    S, I, S_b, I_b             (364, n, L) susceptible and infectious counts after each day
@@ -98,19 +99,20 @@ def _loc_key(s):
 
 
 def generate(n_nations: int = 100, n_locations: int = 52, seed: int = 0, prior: str | Prior = "v3a",
-             pops=None, latent: bool = False) -> Seasons:
+             without=(), pops=None, latent: bool = False) -> Seasons:
     """Simulate n_nations independent flu seasons of n_locations locations each.
 
     seed     any non-negative integer. To simulate more, use more seeds rather than one huge
              call (the CLI does exactly that); memory grows with n_nations * n_locations.
     prior    a name from PRIORS or a seir.Prior. The default, v3a, simulates admissions only;
              use v5 (or v5c, v5d) to also get ED%
+    without  components of the prior to switch off, from priors.COMPONENTS, e.g. ("strain_b", "holidays")
     pops     populations to draw locations from: a sequence of numbers or a pandas Series
              (default: the US states, DC and Puerto Rico)
     latent   also return the hidden state (Seasons.latent). Same counts either way; its arrays
              take about 20 KB per location.
     """
-    p = priors.get(prior)
+    p = priors.without(prior, *without)
     cfg = SimConfig(n_nations=n_nations, n_locations=n_locations, seed=seed, prior=p)
     obs, pop, ed, par, lat = simulate(_pool(pops), cfg, latent)
     return Seasons(obs, pop, ed, par, seed, p, lat)

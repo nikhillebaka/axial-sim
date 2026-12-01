@@ -11,6 +11,16 @@ Every season and training example is unchanged for the same seed, prior and nump
 - **Default prior is now v3a** (admissions only) in `generate()`, `augment.training_batches()` and
   the CLI, instead of v5. Admissions are identical; pass `prior="v5"` to get ED% as before.
 - **`pops=` takes any list or array** of populations, not only a pandas Series.
+- **Simulator components can be switched off by name:** `generate(..., without=[...])`,
+  `training_batches(..., without=[...])` and `axial-sim generate --without ...`. The names are in
+  `priors.COMPONENTS`; with axial's knockout settings they reproduce its `ko_*` priors.
+- **Each reporting artifact has its own switch** (`augment.Reporting`): revisions, missing values,
+  dropouts, trailing gaps, late releases and five ED availability artifacts. The default is now
+  `CLEAN` (none); `AXIAL` and `AXIAL_NO_GAPS` reproduce axial's examples. Switching one artifact
+  leaves the others unchanged. `training_batches(..., gaps=True)` is replaced by
+  `reporting=augment.AXIAL`.
+- **Corrected** the 0.2.0 README, which said switching a simulator component off left every other
+  draw unchanged. It leaves their distributions unchanged; the seasons are re-drawn.
 
 ## 0.2.0 (2026-11-30)
 

@@ -5,7 +5,8 @@ run can be stopped and resumed (chunks already on disk are skipped). Each file h
 
   admissions   (52, chunk, L) int32     ed  (52, chunk, L) float32, only for priors with ED
   populations  (chunk, L) int32         seed, and params/<name> (chunk,) for each nation-level draw
-manifest.json records the package version, numpy version, prior (every field) and the seed range.
+manifest.json records the package version, numpy version, prior (every field, after --without) and the
+seed range.
 """
 import argparse
 import dataclasses
@@ -23,7 +24,7 @@ from axial_sim.api import generate
 
 
 def _chunk(job):
-    out, seed, n, L, prior, compress = job
+    out, seed, n, L, prior, compress = job      # prior: a Prior, with any components already off
     path = Path(out) / f"chunk_{seed:09d}.npz"
     if path.exists():
         return 0
@@ -48,6 +49,8 @@ def main(argv=None):
     g.add_argument("--locations", type=int, default=52, help="locations per nation (default 52)")
     g.add_argument("--prior", default="v3a", choices=list(priors.PRIORS),
                    help="default v3a (admissions only); v5, v5c or v5d add ED%%")
+    g.add_argument("--without", nargs="+", default=[], choices=list(priors.COMPONENTS), metavar="COMPONENT",
+                   help="components to switch off: " + ", ".join(priors.COMPONENTS))
     g.add_argument("--chunk", type=int, default=1000, help="nations per file (default 1000)")
     g.add_argument("--seed-start", type=int, default=0, help="chunk i uses seed seed_start + i")
     g.add_argument("--workers", type=int, default=os.cpu_count())
@@ -58,8 +61,9 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     n_chunks = -(-a.nations // a.chunk)
     seeds = range(a.seed_start, a.seed_start + n_chunks)
+    prior = priors.without(a.prior, *a.without)
     manifest = {"axial_sim_version": __version__, "numpy_version": np.__version__, "prior_name": a.prior,
-                "prior": dataclasses.asdict(priors.get(a.prior)), "locations": a.locations, "chunk": a.chunk,
+                "without": a.without, "prior": dataclasses.asdict(prior), "locations": a.locations, "chunk": a.chunk,
                 "seeds": [seeds.start, seeds.stop - 1], "nations": n_chunks * a.chunk}
     mpath = out / "manifest.json"
     if mpath.exists():
@@ -70,7 +74,7 @@ def main(argv=None):
             sys.exit(f"{out} holds a different run (manifest.json); use another --out")
     mpath.write_text(json.dumps(manifest, indent=1))
 
-    jobs = [(str(out), s, a.chunk, a.locations, a.prior, a.compress) for s in seeds]
+    jobs = [(str(out), s, a.chunk, a.locations, prior, a.compress) for s in seeds]
     t, done = time.perf_counter(), 0
     with ProcessPoolExecutor(a.workers) as ex:
         for k, n in enumerate(ex.map(_chunk, jobs), 1):

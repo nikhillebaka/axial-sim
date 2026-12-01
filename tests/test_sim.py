@@ -1,5 +1,6 @@
 import json
 import sys
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -60,27 +61,64 @@ def test_latent():
     assert np.corrcoef(lat["expected"].ravel(), b.admissions.ravel())[0, 1] > 0.9
 
 
-def test_gaps():
-    plain = list(augment.training_batches(5, 64, 32, "v5"))
-    gapped = list(augment.training_batches(5, 64, 32, "v5", gaps=True))
-    for p, g in zip(plain, gapped):
-        assert p["t0"] == g["t0"]
-        np.testing.assert_array_equal(p["targets"], g["targets"])
-        np.testing.assert_array_equal(p["ed_inputs"], g["ed_inputs"])   # gaps touch admissions only
-        np.testing.assert_array_equal(p["inputs"][:, :-3], g["inputs"][:, :-3])
-    assert sum(np.isnan(g["inputs"]).sum() for g in gapped) > sum(np.isnan(p["inputs"]).sum() for p in plain)
+def test_clean_reporting_is_the_truth():
+    for b in augment.training_batches(5, 64, 32, "v5"):
+        assert not np.isnan(b["inputs"]).any() and not np.isnan(b["ed_inputs"]).any()
+        assert (b["inputs"] == np.round(b["inputs"])).all()          # integer counts, no noise
+
+
+ARTIFACTS = ["revision_bias", "revision_sd", "missing", "dropout", "trailing_gap", "late_release",
+             "ed_unavailable", "ed_lag", "ed_stale", "ed_location_missing", "ed_missing", "ed_first_reports_low"]
+
+
+def _only(*names):
+    return replace(augment.CLEAN, **{n: getattr(augment.AXIAL, n) for n in names})
+
+
+def _batches(r):
+    return list(augment.training_batches(7, 64, 32, "v5", reporting=r))
+
+
+def test_reporting_artifacts_are_independent():
+    full = _batches(augment.AXIAL)
+    singles = {n: _batches(_only(n)) for n in ARTIFACTS}
+    for key in ("inputs", "ed_inputs"):          # each artifact blanks the same cells alone as with all the others
+        for i, b in enumerate(full):
+            union = np.zeros(b[key].shape, bool)
+            for n in ARTIFACTS:
+                union |= np.isnan(singles[n][i][key])
+            np.testing.assert_array_equal(np.isnan(b[key]), union)
+    values = _batches(_only("revision_bias", "revision_sd", "dropout"))   # the value-changing artifacts
+    for b, v in zip(full, values):
+        seen = ~np.isnan(b["inputs"])
+        np.testing.assert_array_equal(b["inputs"][seen], v["inputs"][seen])
+        np.testing.assert_array_equal(b["targets"], v["targets"])
+    assert all(np.isnan(b["inputs"]).any() for b in full)
+
+
+def test_without():
+    s, b = generate(30, 5, 3, "v3a", without=["strain_b"]), generate(30, 5, 3, "v3a")
+    assert not s.params["has_b"].any() and b.params["has_b"].any()
+    np.testing.assert_array_equal(s.params["reff"], b.params["reff"])             # drawn before the change
+    np.testing.assert_array_equal(generate(4, 5, 3, "v2", without=["summer"]).admissions,
+                                  generate(4, 5, 3, "v2").admissions)            # already off: no change
+    assert generate(4, 5, 3, "v5", without=["ed_decoupling", "ed_ratio_changes"]).ed is not None
+    lat = generate(5, 4, 1, "v3a", without=["drift", "holidays"], latent=True).latent
+    assert lat["multiplier"] is None
+    with pytest.raises(ValueError):
+        generate(2, 2, 0, without=["vaccination"])
 
 
 def test_cli(tmp_path, capsys):
     args = ["generate", "--out", str(tmp_path), "--nations", "25", "--chunk", "10", "--locations", "5",
-            "--seed-start", "40", "--prior", "v5", "--workers", "2"]
+            "--seed-start", "40", "--prior", "v5", "--without", "holidays", "--workers", "2"]
     main(args)
     files = sorted(tmp_path.glob("chunk_*.npz"))
     assert [f.name for f in files] == [f"chunk_{s:09d}.npz" for s in (40, 41, 42)]
     m = json.loads((tmp_path / "manifest.json").read_text())
-    assert m["seeds"] == [40, 42] and m["nations"] == 30
+    assert m["seeds"] == [40, 42] and m["nations"] == 30 and m["without"] == ["holidays"]
     with np.load(files[1]) as z:
-        s = generate(10, 5, 41, "v5")
+        s = generate(10, 5, 41, "v5", without=["holidays"])
         np.testing.assert_array_equal(z["admissions"], s.admissions)
         np.testing.assert_allclose(z["ed"], s.ed, rtol=1e-6)
         np.testing.assert_array_equal(z["params/reff"], s.params["reff"])
