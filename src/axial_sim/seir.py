@@ -1,15 +1,15 @@
 """Stochastic two-strain metapopulation SEIR simulator of flu seasons.
 
 One simulated season is a "nation" of L locations, run daily from Aug 1 for
-52 weeks. In each location and for each strain (A, and with some probability a
-later B wave with independent immunity):
+364 days (52 weeks). In each location and for each strain (A, and with some
+probability a later B wave with its own immunity):
 
     S -> E -> I -> R   latent 2 days, infectious 3 days, binomial transitions
     force of infection = beta(t) * [(1 - c) * I_loc / N_loc + c * I_nation / N_nation]
                          + background importation
     beta(t) = R0 * gamma * (1 + A * cos(2 pi (t - t_peak) / 365)) * M(t)
 
-M(t) is 1 unless the optional transmission parts are on (simulator v2):
+M(t) is 1 unless the optional transmission parts are on (v2 and later):
   drift     exp(nation + location Ornstein-Uhlenbeck processes), mean one
   holidays  a multiplier on days Dec 21 - Jan 2 (school winter break),
             with the window jittered by nation and location
@@ -30,13 +30,14 @@ The IHR has a nation-level draw (season severity) times a location multiplier.
 Populations are sampled from the real jurisdictions, so small locations get
 realistic count noise.
 
-The prior (PRIOR) is the only thing tuned, and it is matched only to season-shape
-summaries from seasons before 2024/25: NHSN 2022/23-2023/24 and FluSurv-NET
-2010/11-2022/23. It never sees validation or test seasons.
+Random streams. The core draws come from default_rng(seed). Each later addition
+draws from its own stream, so switching it on leaves every earlier draw unchanged:
+[seed, 2] drift and holidays, [seed, 3] summer circulation and the renewal family,
+[seed, 4] the ED% series, [seed, 6] the ED/admissions ratio changes (v5d).
 
-Copied from axial (src/axial/sim/seir.py at e0ea865). Changes: the geo-mixing mode
-(geo_kind, kappa) is removed, and _simulate also returns the nation-level draws. For a
-given seed and prior, the output is identical to axial's (tests/test_matches_axial.py).
+Copied from axial (src/axial/sim/seir.py). Not copied: axial's geography-mixing
+experiment. Added: the nation-level draws are returned as params. For a given
+seed and prior the output is identical to axial's (tests/test_matches_axial.py).
 """
 from dataclasses import dataclass, field
 
@@ -78,10 +79,10 @@ class Prior:
     holiday_loc_sd: float = 2.0             # location shift ~ N(0, sd^2) days, rounded
     holiday_care: tuple = (1.0, 1.0)        # uniform admissions multiplier; (1, 1) = none
     holiday_care_days: tuple = (143, 156)   # Dec 22 - Jan 4, admission days since Aug 1 (inclusive)
-    # Round 7 (simulator v3). Off by default and drawn from their own stream, so v1/v2 are unchanged.
+    # v3. Off by default and drawn from their own stream, so v1/v2 are unchanged.
     summer_frac: float = 0.0                # share of nations whose strain A already circulates on Aug 1
     summer_i0: tuple = (1e-6, 1e-4)         # log-uniform initial infected fraction for those nations
-    renewal_frac: float = 0.0               # share of nations drawn from the renewal family (_renewal_nation)
+    renewal_frac: float = 0.0               # share of nations drawn from the renewal family (_renewal_nations)
     rn_reff: tuple = (1.0, 1.6)             # uniform, R at the seasonal peak with S = s0
     rn_s0: tuple = (0.4, 0.9)
     rn_amp: tuple = (0.0, 0.35)             # seasonal cosine amplitude
@@ -92,7 +93,7 @@ class Prior:
     rn_b_reff: tuple = (1.0, 1.4)
     rn_b_s0: tuple = (0.5, 0.9)
     rn_b_start: tuple = (0.0, 150.0)        # uniform start day of the second strain's seeding
-    # Round 8: an NSSP-like series, percent of ED visits for influenza (simulate_ed). Its own stream.
+    # v5: an NSSP-like series, percent of ED visits for influenza. Its own stream.
     ed: bool = False
     ed_scale: tuple = (0.3, 1.25)           # log-uniform nation ED% per admission per 100k (strain A)
     ed_loc_sd: float = 0.3                  # lognormal location multiplier on the scale
@@ -102,11 +103,15 @@ class Prior:
     ed_floor: tuple = (0.02, 0.35)          # log-uniform nation non-epidemic ED%
     ed_floor_loc_sd: float = 0.4
     ed_noise: tuple = (0.02, 0.06)          # uniform nation multiplicative noise SD, plus 0.05 sqrt(1e6 / pop)
-    ed_decouple: tuple = (0.0, 0.0)         # round 8 v5c: uniform share of ED activity on its own timing; (0, 0) = none
+    ed_decouple: tuple = (0.0, 0.0)         # v5c: uniform share of ED activity on its own timing; (0, 0) = none
     ed_decouple_shift: tuple = (-28, 14)    # integer uniform days that share is shifted (negative = earlier)
+    # v5d: the ED / admissions ratio is not stable. Off by default and drawn from their own stream ([seed, 6]).
+    ed_step_p: float = 0.0                  # share of nations with one step change in the ED scale (age-mix shift)
+    ed_step_sd: float = 0.3                 # nation log size of the step ~ N(0, sd^2), plus location N(0, (sd/3)^2)
+    ed_step_weeks: tuple = (8, 40)          # integer uniform season week from which the step applies
+    ed_wander_sd: tuple = (0.0, 0.0)        # uniform nation stationary SD of a weekly OU on the log ratio; (0, 0) = none
+    ed_wander_weeks: tuple = (2.0, 6.0)     # log-uniform OU correlation time in weeks; location SD 0.5x the nation's
 
-
-PRIOR = Prior()
 
 
 def _u(rng, lo_hi, size):
@@ -145,19 +150,24 @@ def _transmission_multiplier(rng, p: Prior, n: int, L: int, shift):
     return np.exp(log_m)
 
 
-def _run_strain(rng, pop, r0, s0, amp, peak_day, coupling, imp, start_day, mult=None, i0=None):
+def _run_strain(rng, pop, r0, s0, amp, peak_day, coupling, imp, start_day, mult=None, i0=None, record=None):
     """Daily stochastic SEIR for one strain. pop: (n, L) ints. mult: optional M(t), (DAYS, n, L).
+    record: optional dict, filled with the daily S and I after each day, (DAYS, n, L). It draws no
+    random numbers, so the run is the same with or without it.
     Returns daily new infections (DAYS, n, L)."""
     gamma, sigma = 1 / INFECTIOUS_DAYS, 1 / LATENT_DAYS
     S = np.round(pop * s0).astype(np.int64)
     E = np.zeros_like(S)
     I = np.zeros_like(S)
-    if i0 is not None:  # round 7: already circulating on day 0 (split E/I by their mean durations)
+    if i0 is not None:  # v3: already circulating on day 0 (split E/I by their mean durations)
         I = np.minimum(np.round(pop * i0 * INFECTIOUS_DAYS / (INFECTIOUS_DAYS + LATENT_DAYS)).astype(np.int64), S)
         E = np.minimum(np.round(pop * i0 * LATENT_DAYS / (INFECTIOUS_DAYS + LATENT_DAYS)).astype(np.int64), S - I)
         S = S - I - E
     nat_pop = pop.sum(axis=1, keepdims=True)
     new_inf = np.zeros((DAYS,) + pop.shape, dtype=np.int64)
+    if record is not None:
+        record["S"] = np.zeros((DAYS,) + pop.shape, dtype=np.int64)
+        record["I"] = np.zeros((DAYS,) + pop.shape, dtype=np.int64)
     for t in range(DAYS):
         beta = r0 * gamma * (1 + amp * np.cos(2 * np.pi * (t - peak_day) / 365))
         if mult is not None:
@@ -170,21 +180,25 @@ def _run_strain(rng, pop, r0, s0, amp, peak_day, coupling, imp, start_day, mult=
         nr = rng.binomial(I, 1 - np.exp(-gamma))
         S, E, I = S - ni, E + ni - ne, I + ne - nr
         new_inf[t] = ni
+        if record is not None:
+            record["S"][t], record["I"][t] = S, I
     return new_inf
 
 
-def _gi_weights(mean=3.6, sd=1.6, days=14) -> np.ndarray:
-    """Daily generation-interval weights, gamma(mean, sd) discretized on days 1..days."""
-    from scipy.stats import gamma
-    k, th = (mean / sd) ** 2, sd ** 2 / mean
-    w = np.diff(gamma.cdf(np.arange(0, days + 1) + 0.5, k, scale=th))[0:days]
-    return w / w.sum()
+# Daily generation-interval weights for the renewal family: a gamma distribution with mean 3.6 and SD 1.6
+# days, discretized on days 1..14 and normalized. Computed once with scipy, as
+#   w = np.diff(scipy.stats.gamma.cdf(np.arange(15) + 0.5, (3.6 / 1.6) ** 2, scale=1.6 ** 2 / 3.6)); w /= w.sum()
+# and stored so the package needs no scipy.
+GI_WEIGHTS = np.array([
+    0.05844127848498806, 0.2084730800503211, 0.2670454062888611, 0.21362612634520248, 0.1311842733458552,
+    0.0680698145393364, 0.03143729735380905, 0.013332346812116314, 0.005297860291764406, 0.0019999234403704946,
+    0.0007242938037933349, 0.00025348705495276336, 8.620409946939113e-05, 2.8608089159886794e-05])
 
 
 def _renewal_strain(rng, pop, reff, s0, amp, peak_day, logm, imp, start_day, i0):
     """Daily stochastic renewal process with susceptible depletion for (n, L) locations.
     R_t = R0 (1 + amp cos(2 pi (t - peak)/365)) exp(logm_t) S_t / N, R0 set so R at the peak with S = s0 is reff."""
-    w = _gi_weights()
+    w = GI_WEIGHTS
     G = len(w)
     r0 = reff / (s0 * (1 + amp))
     S = np.round(pop * s0).astype(float)
@@ -216,7 +230,7 @@ def _ou(rng, n, L, sd_range, days_range):
 
 
 def _renewal_nations(rng, p: Prior, pop, imp, shift):
-    """Round 7 renewal family: daily infections of strains A and B for nations pop (m, L)."""
+    """v3b/v3d renewal family: daily infections of strains A and B for nations pop (m, L)."""
     m, L = pop.shape
     nat = lambda d: d[:, None]
     amp = nat(_u(rng, p.rn_amp, m))
@@ -237,32 +251,35 @@ def _renewal_nations(rng, p: Prior, pop, imp, shift):
     return a, b
 
 
-@dataclass
-class SimConfig:
-    n_nations: int = 10
-    n_locations: int = 20
-    seed: int = 0
-    prior: Prior = field(default_factory=Prior)
+def _ed_ratio(rng, p: Prior, n: int, L: int) -> np.ndarray:
+    """v5d: a (52, n, L) multiplier on the ED scale. With probability ed_step_p a nation's scale steps by
+    exp(z) from a random week on (z ~ N(0, ed_step_sd^2) for the nation plus N(0, (ed_step_sd / 3)^2) by
+    location). A weekly mean-one OU on the log scale (nation SD ~ U(ed_wander_sd), location SD half of it,
+    correlation time log-uniform ed_wander_weeks) makes the ratio wander: its change over h weeks has variance
+    2 s^2 (1 - rho^h), so ED's agreement with admissions decays with the horizon."""
+    log_m = np.zeros((52, n, L))
+    if p.ed_step_p > 0:
+        on = rng.random(n) < p.ed_step_p
+        week = rng.integers(p.ed_step_weeks[0], p.ed_step_weeks[1] + 1, n)
+        z = rng.normal(0, p.ed_step_sd, n)[:, None] + rng.normal(0, p.ed_step_sd / 3, (n, L))
+        log_m += np.where((np.arange(52)[:, None] >= week[None]) & on[None], 1.0, 0.0)[:, :, None] * z[None]
+    if p.ed_wander_sd[1] > 0:
+        s_nat = _u(rng, p.ed_wander_sd, n)[:, None]
+        s_loc = 0.5 * s_nat
+        rho = np.exp(-1 / _logu(rng, p.ed_wander_weeks, n))[:, None]
+        x_nat, x_loc = rng.normal(0, 1, (n, 1)) * s_nat, rng.normal(0, 1, (n, L)) * s_loc
+        for t in range(52):
+            log_m[t] += x_nat + x_loc - (s_nat ** 2 + s_loc ** 2) / 2
+            x_nat = rho * x_nat + np.sqrt(1 - rho ** 2) * s_nat * rng.normal(0, 1, (n, 1))
+            x_loc = rho * x_loc + np.sqrt(1 - rho ** 2) * s_loc * rng.normal(0, 1, (n, L))
+    return np.exp(log_m)
 
 
-def simulate_arrays(populations: pd.Series, cfg: SimConfig = SimConfig()) -> tuple[np.ndarray, np.ndarray]:
-    """Simulate cfg.n_nations independent seasons. Returns weekly admissions
-    (52, n_nations, n_locations) and populations (n_nations, n_locations).
-    Week 0 is the first week of August."""
-    return _simulate(populations, cfg)[:2]
-
-
-def simulate_ed(populations: pd.Series, cfg: SimConfig = SimConfig()):
-    """simulate_arrays plus an NSSP-like ED% series (52, n_nations, n_locations); needs prior.ed."""
-    assert cfg.prior.ed, "simulate_ed needs a prior with ed=True"
-    obs, pop, ed, _ = _simulate(populations, cfg)
-    return obs, pop, ed
-
-
-def _ed_series(rng, p: Prior, inf, inf_b, ihr, pop):
-    """Round 8: weekly ED% from daily infections. ED visits per infection follow the admission rate
+def _ed_series(rng, p: Prior, inf, inf_b, ihr, pop, rng_ratio=None):
+    """v5: weekly ED% from daily infections. ED visits per infection follow the admission rate
     (B scaled by ed_b_factor), lead admissions by 0-7 days, and are a share of all ED visits through a
-    nation scale (ED% per admission per 100k) that drifts over the season, plus a floor and noise."""
+    nation scale (ED% per admission per 100k) that drifts over the season, plus a floor and noise.
+    rng_ratio: the stream for v5d's ratio steps and wander, None when both are off."""
     n, L = pop.shape
     nat = lambda d: d[:, None]
     daily = (inf + nat(_u(rng, p.ed_b_factor, n)) * inf_b) * ihr                # admission-equivalent
@@ -287,14 +304,31 @@ def _ed_series(rng, p: Prior, inf, inf_b, ihr, pop):
     scale = nat(_logu(rng, p.ed_scale, n)) * np.exp(rng.normal(0, p.ed_loc_sd, (n, L)))
     tau = np.clip((np.arange(52) - 10) / 25, 0, 1)[:, None, None]
     scale = scale[None] * np.exp(nat(_u(rng, p.ed_drift, n))[None] * tau)
+    if rng_ratio is not None:
+        scale = scale * _ed_ratio(rng_ratio, p, n, L)
     floor = nat(_logu(rng, p.ed_floor, n)) * np.exp(rng.normal(0, p.ed_floor_loc_sd, (n, L)))
     sd = nat(_u(rng, p.ed_noise, n)) + 0.05 * np.sqrt(1e6 / pop)
     return (floor[None] + scale * weekly) * np.exp(rng.normal(0, 1, (52, n, L)) * sd[None])
 
 
-def _simulate(populations: pd.Series, cfg: SimConfig):
-    """(admissions, populations, ED% or None, params): params holds the nation-level draws, each (n,).
-    Splitting draws out into params never changes the order of draws, so outputs match axial's."""
+@dataclass
+class SimConfig:
+    n_nations: int = 10
+    n_locations: int = 20
+    seed: int = 0
+    prior: Prior = field(default_factory=Prior)
+
+
+def simulate(populations: pd.Series, cfg: SimConfig, latent: bool = False):
+    """Simulate cfg.n_nations independent seasons. Returns (admissions, populations, ed, params, latent):
+
+    admissions  (52, n, L) weekly admissions, week 0 the first week of August
+    populations (n, L)
+    ed          (52, n, L) ED%, or None if the prior has no ED stream
+    params      the nation-level draws, each (n,)
+    latent      None, or with latent=True the hidden state (see api.Seasons). Recording draws no
+                random numbers, so the counts are the same either way.
+    """
     p, rng = cfg.prior, np.random.default_rng(cfg.seed)
     n, L = cfg.n_nations, cfg.n_locations
     real_pops = populations.drop("US", errors="ignore").to_numpy()
@@ -316,7 +350,6 @@ def _simulate(populations: pd.Series, cfg: SimConfig):
     imp = nation(imp_nat) / 1e5 * np.exp(rng.normal(0, p.loc_import_sd, (n, L)))
     par.update(reff=reff, s0=s0_nat, forcing_amp=amp[:, 0], forcing_peak_day=peak_nat, coupling=coupling[:, 0],
                import_per_100k_day=imp_nat)
-    # Drawn from its own stream, so turning drift or holidays on leaves the other draws unchanged.
     rng_v2 = np.random.default_rng([cfg.seed, 2])
     shift = (rng_v2.integers(-p.holiday_shift_days, p.holiday_shift_days + 1, n)[:, None]
              + np.round(rng_v2.normal(0, p.holiday_loc_sd, (n, L)))) if _holidays_on(p) else None
@@ -325,7 +358,8 @@ def _simulate(populations: pd.Series, cfg: SimConfig):
     i0 = None
     if p.summer_frac > 0:
         i0 = nation(_logu(rng_v3, p.summer_i0, n) * (rng_v3.random(n) < p.summer_frac)) * np.exp(rng_v3.normal(0, 0.5, (n, L)))
-    inf = _run_strain(rng, pop, r0, s0, amp, peak, coupling, imp, start_day=0, mult=mult, i0=i0)
+    rec_a = {} if latent else None
+    inf = _run_strain(rng, pop, r0, s0, amp, peak, coupling, imp, start_day=0, mult=mult, i0=i0, record=rec_a)
     par["summer_i0"] = i0.mean(axis=1) if i0 is not None else np.zeros(n)  # 0 = not circulating on Aug 1
 
     has_b = rng.random(n) < p.p_strain_b
@@ -334,11 +368,12 @@ def _simulate(populations: pd.Series, cfg: SimConfig):
     r0_b = nation(reff_b / (s0_b_nat * (1 + amp[:, 0]))) * np.exp(rng.normal(0, p.loc_r0_sd, (n, L)))
     s0_b = np.clip(nation(s0_b_nat) + rng.normal(0, p.loc_s0_sd, (n, L)), 0.05, 0.99)
     b_start = nation(peak.mean(axis=1) - 60 + _u(rng, p.b_delay_days, n))
-    inf_b = _run_strain(rng, pop, r0_b, s0_b, amp, peak, coupling, imp * has_b[:, None], b_start, mult)
+    rec_b = {} if latent else None
+    inf_b = _run_strain(rng, pop, r0_b, s0_b, amp, peak, coupling, imp * has_b[:, None], b_start, mult, record=rec_b)
     par.update(has_b=has_b, reff_b=reff_b, s0_b=s0_b_nat, b_start_day=b_start[:, 0])
 
     rn = np.zeros(n, bool)
-    if p.renewal_frac > 0:  # round 7: replace a share of nations by the renewal family
+    if p.renewal_frac > 0:  # v3b/v3d: replace a share of nations by the renewal family
         rn = rng_v3.random(n) < p.renewal_frac
         if rn.any():
             a_rn, b_rn = _renewal_nations(rng_v3, p, pop[rn], imp[rn], shift[rn] if shift is not None else None)
@@ -362,34 +397,21 @@ def _simulate(populations: pd.Series, cfg: SimConfig):
         weekly = weekly * (1 + (c - 1) * frac)
     k = nation(_u(rng, p.nb_size, n))
     par["nb_size"] = k[:, 0]
-    if p.background_per_100k[1] > 0:  # drawn only when enabled, so older corpora are unchanged
+    if p.background_per_100k[1] > 0:  # drawn only when enabled, so older priors are unchanged
         bg_nat = _logu(rng, p.background_per_100k, n)
         bg = nation(bg_nat) * np.exp(rng.normal(0, p.loc_background_sd, (n, L)))
         weekly = weekly + bg[None] * pop[None] / 1e5
         par["background_per_100k"] = bg_nat
     obs = rng.negative_binomial(k, k / (k + np.maximum(weekly, 1e-9)))
-    ed = _ed_series(np.random.default_rng([cfg.seed, 4]), p, inf, inf_b, ihr, pop) if p.ed else None
-    return obs, pop, ed, par
-
-
-def simulate(populations: pd.Series, cfg: SimConfig = SimConfig()) -> pd.DataFrame:
-    """simulate_arrays as a long frame with series, season, date, count, pop,
-    rate (per 100k). Each nation also gets an aggregate series named
-    "<nation>-NAT". Dates are fake (seasons from 1901 on) so they never collide
-    with real data."""
-    obs, pop = simulate_arrays(populations, cfg)
-    n, L = cfg.n_nations, cfg.n_locations
-    rows = []
-    for i in range(n):
-        year = 1901 + i
-        dates = pd.date_range(pd.Timestamp(f"{year}-08-01") + pd.offsets.Week(weekday=5), periods=52, freq="7D")
-        season = f"{year}/{str(year + 1)[2:]}"
-        counts = obs[:, i, :]
-        for j in range(L):
-            rows.append(pd.DataFrame({"series": f"sim{i:03d}-{j:02d}", "season": season, "date": dates,
-                                      "count": counts[:, j], "pop": pop[i, j]}))
-        rows.append(pd.DataFrame({"series": f"sim{i:03d}-NAT", "season": season, "date": dates,
-                                  "count": counts.sum(axis=1), "pop": pop[i].sum()}))
-    out = pd.concat(rows, ignore_index=True)
-    out["rate"] = out["count"] / out["pop"] * 1e5
-    return out
+    ed = None
+    if p.ed:
+        ratio_on = p.ed_step_p > 0 or p.ed_wander_sd[1] > 0
+        ed = _ed_series(np.random.default_rng([cfg.seed, 4]), p, inf, inf_b, ihr, pop,
+                        np.random.default_rng([cfg.seed, 6]) if ratio_on else None)
+    lat = None
+    if latent:  # everything below is already drawn
+        lat = dict(infections=inf, infections_b=inf_b, expected=weekly,
+                   S=rec_a["S"], I=rec_a["I"], S_b=rec_b["S"], I_b=rec_b["I"], multiplier=mult,
+                   r0=r0, s0=s0, forcing_peak_day=peak, import_per_day=imp, r0_b=r0_b, s0_b=s0_b,
+                   ihr=ihr, ihr_b=ihr_b)
+    return obs, pop, ed, par, lat

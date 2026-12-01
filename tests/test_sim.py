@@ -46,6 +46,28 @@ def test_cut():
     assert b["ed_inputs"].shape == (5, 21, 7)
 
 
+def test_latent():
+    a, b = generate(4, 5, 2, "v3a"), generate(4, 5, 2, "v3a", latent=True)
+    assert a.latent is None
+    np.testing.assert_array_equal(a.admissions, b.admissions)      # recording draws no random numbers
+    lat = b.latent
+    assert lat["infections"].shape == (364, 4, 5) and lat["expected"].shape == (52, 4, 5)
+    assert lat["r0"].shape == (4, 5)
+    np.testing.assert_array_equal(lat["S"][:-1] - lat["S"][1:], lat["infections"][1:])   # S only loses infections
+    assert np.corrcoef(lat["expected"].ravel(), b.admissions.ravel())[0, 1] > 0.9
+
+
+def test_gaps():
+    plain = list(augment.training_batches(5, 64, 32, "v5"))
+    gapped = list(augment.training_batches(5, 64, 32, "v5", gaps=True))
+    for p, g in zip(plain, gapped):
+        assert p["t0"] == g["t0"]
+        np.testing.assert_array_equal(p["targets"], g["targets"])
+        np.testing.assert_array_equal(p["ed_inputs"], g["ed_inputs"])   # gaps touch admissions only
+        np.testing.assert_array_equal(p["inputs"][:, :-3], g["inputs"][:, :-3])
+    assert sum(np.isnan(g["inputs"]).sum() for g in gapped) > sum(np.isnan(p["inputs"]).sum() for p in plain)
+
+
 def test_cli(tmp_path, capsys):
     args = ["generate", "--out", str(tmp_path), "--nations", "25", "--chunk", "10", "--locations", "5",
             "--seed-start", "40", "--workers", "2"]

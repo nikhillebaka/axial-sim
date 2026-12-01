@@ -1,5 +1,5 @@
-"""The package gives exactly axial's seasons and training examples. Runs only where axial is importable
-(e.g. PYTHONPATH=~/Github/axial/src with axial's venv); skipped elsewhere."""
+"""The package gives exactly axial's seasons, latent state and training examples. Runs only where
+axial is importable (e.g. PYTHONPATH=~/Github/axial/src with axial's venv); skipped elsewhere."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,8 +11,8 @@ from axial.data.vintages import Vintages  # noqa: E402
 
 from axial_sim import augment, generate, populations, priors  # noqa: E402
 
-NAMES = ["base", "v1", "v2", "v3a", "v3b", "v5", "v5c"]
 AXIAL_PRIORS = {"base": seir_ax.PRIOR, **simdata.PRIORS}
+NAMES = list(priors.PRIORS)
 
 
 def test_populations():
@@ -21,9 +21,13 @@ def test_populations():
     assert list(populations().index) == list(a.index)
 
 
-def test_prior_values():
-    for name in NAMES:
-        assert priors.PRIORS[name].__dict__ == AXIAL_PRIORS[name].__dict__, name
+def test_prior_fields():
+    assert seir_ax.Prior().__dict__ == priors.BASE.__dict__
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_prior_values(name):
+    assert priors.PRIORS[name].__dict__ == AXIAL_PRIORS[name].__dict__
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -43,19 +47,37 @@ def test_seasons(name, seed, n, L):
     assert all(v.shape == (n,) for v in s.params.values())
 
 
+@pytest.mark.parametrize("name", ["v1", "v3a", "v3d", "v5d"])
+def test_latent(name):
+    cfg = seir_ax.SimConfig(n_nations=6, n_locations=7, seed=11, prior=AXIAL_PRIORS[name])
+    _, _, _, rec = seir_ax.simulate_latent(Vintages().population, cfg)
+    lat = generate(6, 7, 11, name, latent=True).latent
+    pairs = dict(infections=rec["inf"], infections_b=rec["inf_b"], expected=rec["expected"],
+                 S=rec["A"]["S"], I=rec["A"]["I"], S_b=rec["B"]["S"], I_b=rec["B"]["I"], multiplier=rec["mult"],
+                 r0=rec["r0"], s0=rec["s0"], forcing_peak_day=rec["peak"], import_per_day=rec["imp"],
+                 r0_b=rec["r0_b"], s0_b=rec["s0_b"], ihr=rec["ihr"], ihr_b=rec["ihr_b"])
+    assert set(pairs) == set(lat)
+    for k, v in pairs.items():
+        if v is None:
+            assert lat[k] is None, k
+        else:
+            np.testing.assert_array_equal(lat[k], v, err_msg=k)
+
+
 def _stub_features(monkeypatch):
-    def encode(inputs, pop, is_agg, ed_in=None, with_ed=False):
+    def encode(inputs, pop, is_agg, ed_in=None, with_ed=False, *args):
         return {"inputs": inputs, "pops": pop, "ed_inputs": ed_in, "anchor": None, "ed_anchor": None, "ed_seen": None}
     monkeypatch.setattr(simdata, "features", SimpleNamespace(
         encode=encode, targets=lambda future, anchor: future, ed_targets=lambda f, anchor, seen: f))
 
 
+@pytest.mark.parametrize("gaps", [False, True])
 @pytest.mark.parametrize("name", ["v3a", "v5"])
-def test_training_batches(monkeypatch, name):
+def test_training_batches(monkeypatch, name, gaps):
     _stub_features(monkeypatch)
     for seed in (1_000_000, 1_000_017):
-        ours = list(augment.training_batches(seed, 64, 32, name))
-        theirs = list(simdata.batches_from_seed(Vintages().population, seed, 64, 32, AXIAL_PRIORS[name]))
+        ours = list(augment.training_batches(seed, 64, 32, name, gaps=gaps))
+        theirs = list(simdata.batches_from_seed(Vintages().population, seed, 64, 32, AXIAL_PRIORS[name], gaps=gaps))
         assert len(ours) == len(theirs) == 2
         for o, t in zip(ours, theirs):
             np.testing.assert_array_equal(o["inputs"], t["inputs"])

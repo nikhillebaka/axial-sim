@@ -1,4 +1,4 @@
-"""The main entry point: generate(n_nations, n_locations, seed, prior) -> Seasons."""
+"""generate(n_nations, n_locations, seed, prior) -> Seasons."""
 from dataclasses import dataclass
 from importlib.resources import files
 
@@ -6,12 +6,13 @@ import numpy as np
 import pandas as pd
 
 from axial_sim import priors
-from axial_sim.seir import Prior, SimConfig, _simulate
+from axial_sim.seir import Prior, SimConfig, simulate
 
 
 def populations() -> pd.Series:
-    """US jurisdiction populations (FluSight hub locations.csv), indexed by FIPS code, US first.
-    Locations of a simulated nation are drawn from these, without the US, with replacement."""
+    """Populations of the 50 states, DC, Puerto Rico and the US (FluSight's locations.csv), indexed
+    by FIPS code, US first. A simulated nation's locations are drawn from these, without the US,
+    with replacement."""
     df = pd.read_csv(files("axial_sim").joinpath("data/populations.csv"), dtype={"location": str})
     return df.set_index("location")["population"]
 
@@ -20,11 +21,20 @@ def populations() -> pd.Series:
 class Seasons:
     """n simulated nations (seasons) of L locations, 52 weeks from the first week of August.
 
-    admissions   (52, n, L) int64, weekly hospital admissions, with count noise
+    admissions   (52, n, L) int64 weekly hospital admissions, with count noise
     populations  (n, L) int64
-    ed           (52, n, L) float64 percent of ED visits for flu, or None if the prior has no ED stream
-    params       dict of (n,) arrays, the nation-level draws (reff, s0, ihr, has_b, ...)
+    ed           (52, n, L) float64 percent of ED visits that are for flu, or None if the prior has no ED
+    params       dict of (n,) arrays, the nation-level draws (see the README for the list)
     seed, prior  what produced them; the same seed and prior always give the same seasons
+    latent       None unless generate(..., latent=True); then a dict of the hidden state:
+                   infections, infections_b   (364, n, L) daily new infections, strains A and B
+                   S, I, S_b, I_b             (364, n, L) susceptible and infectious counts after each day
+                   expected                   (52, n, L) expected admissions, before count noise
+                   multiplier                 (364, n, L) M(t), or None for priors without drift or holidays
+                   r0, s0, r0_b, s0_b, forcing_peak_day, import_per_day, ihr, ihr_b
+                                              (n, L) location-level draws
+                 For renewal-family nations (params["renewal"], priors v3b and v3d) the infections are the
+                 renewal model's, but S, I and the location draws belong to the SEIR run they replaced.
     """
     admissions: np.ndarray
     populations: np.ndarray
@@ -32,11 +42,12 @@ class Seasons:
     params: dict
     seed: int
     prior: Prior
+    latent: dict | None = None
 
     def to_frame(self) -> pd.DataFrame:
         """Long format: nation, location (0..L-1, or "NAT" for the nation's sum), week (0..51),
-        admissions, population, rate per 100k, and ed when present (the national ED% is
-        population-weighted)."""
+        admissions, population, rate per 100k, and ed when present (the nation's ED% is the
+        population-weighted mean)."""
         _, n, L = self.admissions.shape
         pop = np.concatenate([self.populations, self.populations.sum(1, keepdims=True)], 1)
         adm = np.concatenate([self.admissions, self.admissions.sum(2, keepdims=True)], 2)
@@ -56,15 +67,17 @@ def _loc_key(s: pd.Series) -> pd.Series:
 
 
 def generate(n_nations: int = 100, n_locations: int = 52, seed: int = 0, prior: str | Prior = "v5",
-             pops: pd.Series | None = None) -> Seasons:
+             pops: pd.Series | None = None, latent: bool = False) -> Seasons:
     """Simulate n_nations independent flu seasons of n_locations locations each.
 
-    seed     any non-negative integer; nations from one call share it, so to simulate more,
-             use more seeds rather than one huge call (see cli.py, which does exactly that)
-    prior    a name from priors.PRIORS ("v5" is what axial's final models used) or a Prior
-    pops     populations to draw locations from (default: the US jurisdictions)
+    seed     any non-negative integer. To simulate more, use more seeds rather than one huge
+             call (the CLI does exactly that); memory grows with n_nations * n_locations.
+    prior    a name from PRIORS or a seir.Prior
+    pops     populations to draw locations from, a Series like populations() (default: the US)
+    latent   also return the hidden state (Seasons.latent). Same counts either way; its arrays
+             take about 20 KB per location.
     """
     p = priors.get(prior)
     cfg = SimConfig(n_nations=n_nations, n_locations=n_locations, seed=seed, prior=p)
-    obs, pop, ed, par = _simulate(populations() if pops is None else pops, cfg)
-    return Seasons(obs, pop, ed, par, seed, p)
+    obs, pop, ed, par, lat = simulate(populations() if pops is None else pops, cfg, latent)
+    return Seasons(obs, pop, ed, par, seed, p, lat)
