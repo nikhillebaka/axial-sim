@@ -1,8 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- AGENTS.md (and CLAUDE.md, which points to it): rules for changing the package.
+
 ## 0.3.0 (2026-11-30)
 
-Every season and training example is unchanged for the same seed, prior and numpy version.
+Still matches axial at commit 1135ec1. Every season and training example is unchanged for the same
+seed, prior and numpy version.
 
 - **Packaged with uv.** Built with `uv_build`; `uv.lock` pins the dev environment; pytest moved to
   a `dev` dependency group, so the `test` extra is gone. pip installs work as before.
