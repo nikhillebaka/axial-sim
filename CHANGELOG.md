@@ -3,6 +3,8 @@
 ## Unreleased
 
 - AGENTS.md (and CLAUDE.md, which points to it): rules for changing the package.
+- MIT license, with the FluSight hub's notice for `populations.csv`; CITATION.cff for citing the
+  package; license, author and repository metadata in `pyproject.toml`.
 
 ## 0.3.0 (2026-11-30)
 

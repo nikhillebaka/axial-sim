@@ -69,7 +69,7 @@ settings were adopted.
 
 ## Releasing
 
-Bump the version in `pyproject.toml` and `src/axial_sim/__init__.py` together, add a CHANGELOG
-entry (what changed, and whether any output changed for the same seed and prior), and update the
-README where behavior changed. Keep the docs plain: say what something does and when to use it.
+Bump the version in `pyproject.toml`, `src/axial_sim/__init__.py` and `CITATION.cff` (with its
+`date-released`) together, add a CHANGELOG entry (what changed, and whether any output changed for
+the same seed and prior), and update the README where behavior changed. Keep the docs plain: say what something does and when to use it.
 Measured numbers (speed, memory) need a measurement.

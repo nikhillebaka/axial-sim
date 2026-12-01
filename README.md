@@ -329,4 +329,11 @@ PYTHONPATH=~/Github/axial/src uv run --with-requirements ~/Github/axial/src/axia
 
 [CHANGELOG.md](CHANGELOG.md) lists what changed between versions.
 
-License and citation: to be decided by the authors.
+## License and citation
+
+MIT; see [LICENSE](LICENSE). `src/axial_sim/data/populations.csv` comes from the
+[FluSight forecast hub](https://github.com/cdcepi/FluSight-forecast-hub) (MIT, notice in
+`populations.LICENSE` next to it).
+
+If you use axial-sim in published work, please cite it. [CITATION.cff](CITATION.cff) has the
+details, and GitHub's "Cite this repository" button gives them as APA or BibTeX.

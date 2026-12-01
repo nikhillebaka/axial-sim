@@ -3,11 +3,17 @@ name = "axial-sim"
 version = "0.3.0"
 description = "Stochastic metapopulation SEIR simulator of US flu seasons (hospital admissions and ED%), from axial"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "src/axial_sim/data/populations.LICENSE"]
+authors = [{ name = "Nikhil Lebaka" }]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.22"]
 
 [project.optional-dependencies]
 pandas = ["pandas>=1.5"]   # only for populations() and Seasons.to_frame()
+
+[project.urls]
+Repository = "https://github.com/nikhillebaka/axial-sim"
 
 [project.scripts]
 axial-sim = "axial_sim.cli:main"
